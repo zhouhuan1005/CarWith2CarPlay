@@ -15,6 +15,9 @@ internal class RouteGuidanceSession(private val log: (String) -> Unit) {
     private var dirty = false
     private var diagnostic: String? = null
     private var receiveSupport: Boolean? = null
+    // 探测推送：车机在 0x1d01 声明接收支持却从不发 0x5200 订阅时（Audi MIB3 实测如此），
+    // 按虚拟组件 0 持续发送路线引导，验证车机是否渲染仪表箭头。失败无副作用（iAP2 附属通道）。
+    private var compat = false
 
     fun declareReceiveSupport(supported: Boolean?) {
         if (receiveSupport == supported) return
@@ -26,6 +29,11 @@ internal class RouteGuidanceSession(private val log: (String) -> Unit) {
         receiveSupport = supported
         log("HUD: 0x1d01 receive_52xx=${supported?.toString() ?: "unknown"}")
     }
+
+    val subscribed: Boolean get() = subscribers.isNotEmpty()
+
+    /** 启用未订阅探测推送（调用方负责确认车机声明过 52xx 接收支持）。 */
+    fun compatEnable() { compat = true; dirty = true; nextUpdate = 0 }
 
     private fun concat(vararg parts: ByteArray): ByteArray = parts.fold(byteArrayOf()) { a, b -> a + b }
 
@@ -53,11 +61,15 @@ internal class RouteGuidanceSession(private val log: (String) -> Unit) {
     }
 
     fun updates(now: Long, enabled: Boolean, cue: NavigationCue?): List<Iap2Csm.Frame> {
+        val probing = compat && subscribers.isEmpty()
+        val subs = if (probing) linkedMapOf(0 to Subscription(source = true, support = true)) else subscribers
         val status = when {
             receiveSupport == false -> "blocked_by_receive_declaration"
             !enabled -> "disabled"
-            subscribers.isEmpty() && cue?.state == 1 -> "source_ready_wait_subscription"
-            subscribers.isEmpty() -> "wait_source_and_subscription"
+            probing && cue?.state == 1 -> "compat_probe_active"
+            probing -> "compat_probe_wait_source"
+            subs.isEmpty() && cue?.state == 1 -> "source_ready_wait_subscription"
+            subs.isEmpty() -> "wait_source_and_subscription"
             cue == null -> "subscribed_wait_source"
             cue.state != 1 -> "subscribed_no_active_route"
             cue.maneuver == null -> "subscribed_unknown_maneuver"
@@ -65,10 +77,10 @@ internal class RouteGuidanceSession(private val log: (String) -> Unit) {
         }
         if (diagnostic != status) {
             diagnostic = status
-            log("HUD: status=$status subscribers=${subscribers.size}; source readiness is separate from vehicle subscription and display")
+            log("HUD: status=$status subscribers=${subs.size}; source readiness is separate from vehicle subscription and display")
         }
         if (receiveSupport == false) return emptyList()
-        if (subscribers.isEmpty()) { published = false; previous = null; publishedComponents.clear(); return emptyList() }
+        if (subs.isEmpty()) { published = false; previous = null; publishedComponents.clear(); return emptyList() }
         val current = cue.takeIf { enabled }
         // Box 0x6317c..0x6323c stores the subscription without inventing an initial
         // navigation state. Still clear a route once when a previously published source ends.
@@ -78,7 +90,7 @@ internal class RouteGuidanceSession(private val log: (String) -> Unit) {
         val heartbeat = unchanged && current?.state == 1 && now >= nextHeartbeat
         if (now < nextUpdate || (unchanged && !heartbeat)) return emptyList()
         val frames = mutableListOf<Iap2Csm.Frame>()
-        for ((component, subscription) in subscribers) {
+        for ((component, subscription) in subs) {
             if (current == null && component !in publishedComponents) continue
             val hasManeuver = current?.state == 1 && current.maneuver != null
             if (hasManeuver && !heartbeat) {
@@ -97,7 +109,7 @@ internal class RouteGuidanceSession(private val log: (String) -> Unit) {
             frames += Iap2Csm.Frame(0x5201, concat(*fields.toTypedArray()))
             if (current == null) publishedComponents.remove(component) else publishedComponents.add(component)
         }
-        log("HUD: QUEUED components=${subscribers.keys} state=${current?.state ?: 0} maneuver=${current?.maneuver} frames=${frames.size} heartbeat=$heartbeat; awaiting vehicle display validation")
+        log("HUD: QUEUED components=${subs.keys} state=${current?.state ?: 0} maneuver=${current?.maneuver} frames=${frames.size} heartbeat=$heartbeat; awaiting vehicle display validation")
         previous = current
         previousEnabled = enabled
         published = current != null

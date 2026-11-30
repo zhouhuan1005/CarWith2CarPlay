@@ -50,6 +50,7 @@ internal class WifiIap2Protocol(
     // CarPlay 会话内的 iAP2 通道进入兼容 READY 的时间点，以及是否已主动推送过媒体快照。
     private var readyAt = 0L
     private var compatNowPlaying = false
+    private var compatNavigation = false
     private val challengeDiagnostic: String get() =
         "aa02_seq=${challengeSequence ?: "none"} aa02_ack=$challengeAcknowledged aa03_rx=$challengeResponseReceived"
     val diagnosticSummary: String get() = "phase=$diagnosticPhase pending=${engine.queuedControlPackets} outstanding=${engine.outstandingPackets} " +
@@ -108,6 +109,9 @@ internal class WifiIap2Protocol(
             deadline = now + 15_000
             nextWaitLog = 0
             retriedCertificate = false
+            readyAt = 0
+            compatNowPlaying = false
+            compatNavigation = false
             seen.clear()
             unknown.clear()
         }
@@ -200,6 +204,14 @@ internal class WifiIap2Protocol(
             compatNowPlaying = true
             nowPlaying.compatPublish()
             log("NOWPLAYING COMPAT: 车机未发 0x5000 订阅，主动推送兼容快照供仪表媒体卡片")
+        }
+        // 导航箭头探测：车机已在 0x1d01 声明接收支持（receive_52xx=true）但从不订阅 0x5200。
+        // 虚拟组件 0 持续推送，验证仪表是否渲染；发送失败仅停留在该附属通道，不影响画面/声音。
+        if (phase == "READY" && audiMib3 && !failed && !compatNavigation &&
+            !navigation.subscribed && readyAt > 0 && now - readyAt >= 5_000) {
+            compatNavigation = true
+            navigation.compatEnable()
+            log("HUD COMPAT: 车机未订阅 0x5200，按声明支持启动导航箭头探测推送（组件 0）")
         }
         if (phase == "READY" && !failed && engine.queuedControlPackets == 0 &&
             (engine.zeroRetryAndAckMode || engine.outstandingPackets < 8)) {

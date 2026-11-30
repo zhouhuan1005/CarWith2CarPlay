@@ -543,7 +543,10 @@ object HyperCarRepo {
     @Volatile private var hudSessionEnabled = false
     internal val hudNavigationAllowed: Boolean get() = hudSessionEnabled && hasCurrentSession &&
         sessionCarWithMode == SettingsStore.carWithMode
-    internal val carWithHudNavigationAllowed: Boolean get() = false
+    // v1.1.0.2：恢复 CarWith 0x10030 结构化导航源（v1.1.0.0 精简时随自绘 UI 一并误禁）。
+    // 奥迪 MIB3 在 Wi-Fi iAP2 通道声明 receive_52xx=true，仪表导航箭头走该源探测。
+    internal val carWithHudNavigationAllowed: Boolean
+        get() = hudNavigationAllowed && sessionCarWithMode
     internal val mapNavigationAllowed: Boolean get() = false
 
     internal fun connect(context: Context, systemPrompt: SystemDiscoverabilityPrompt? = null) =
